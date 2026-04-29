@@ -155,9 +155,9 @@ class UnityTcpSender:
             serialized_bytes = ClientThread.serialize_command("__topic_list", topic_list)
             self.queue.put(serialized_bytes)
 
-    def start_sender(self, conn, halt_event):
-        sender_thread = threading.Thread(
-            target=self.sender_loop, args=(conn, self.sender_id, halt_event)
+    def start_(self, conn, halt_event):
+        _thread = threading.Thread(
+            target=self._loop, args=(conn, self.sender_id, halt_event)
         )
         self.sender_id += 1
 
@@ -168,26 +168,35 @@ class UnityTcpSender:
     def sender_loop(self, conn, tid, halt_event):
         s = None
         local_queue = Queue()
-
+    
+        # Keepalive matches Unity's ROSConnection.SendKeepalive: 8 zero bytes
+        # = (4-byte topic length 0) + (4-byte payload length 0). Unity discards
+        # empty-topic messages but treats the read as success, keeping
+        # HasConnectionError=false. Must be < Unity's 2s read timeout.
+        KEEPALIVE_BYTES = b"\x00" * 8
+        KEEPALIVE_INTERVAL_SEC = 1.0
+    
         # send a handshake message to confirm the connection and version number
         handshake_metadata = SysCommand_Handshake_Metadata()
         handshake = SysCommand_Handshake(handshake_metadata)
         local_queue.put(ClientThread.serialize_command("__handshake", handshake))
-
+    
         with self.queue_lock:
             self.queue = local_queue
-
+    
         try:
             while not halt_event.is_set():
                 try:
-                    item = local_queue.get(timeout=self.time_between_halt_checks)
+                    item = local_queue.get(timeout=KEEPALIVE_INTERVAL_SEC)
                 except Empty:
-                    # I'd like to just wait on the queue, but we also need to check occasionally for the connection being closed
-                    # (otherwise the thread never terminates.)
+                    # No queued data — send keepalive so Unity's reader doesn't time out
+                    try:
+                        conn.sendall(KEEPALIVE_BYTES)
+                    except Exception as e:
+                        self.tcp_server.logerr("Keepalive send failed: {}".format(e))
+                        break
                     continue
-
-                # print("Sender {} sending an item".format(tid))
-
+    
                 try:
                     conn.sendall(item)
                 except Exception as e:
@@ -198,6 +207,7 @@ class UnityTcpSender:
             with self.queue_lock:
                 if self.queue is local_queue:
                     self.queue = None
+
 
     def parse_message_name(self, name):
         try:
