@@ -155,9 +155,9 @@ class UnityTcpSender:
             serialized_bytes = ClientThread.serialize_command("__topic_list", topic_list)
             self.queue.put(serialized_bytes)
 
-    def start_(self, conn, halt_event):
-        _thread = threading.Thread(
-            target=self._loop, args=(conn, self.sender_id, halt_event)
+    def start_sender(self, conn, halt_event):
+        sender_thread = threading.Thread(
+            target=self.sender_loop, args=(conn, self.sender_id, halt_event)
         )
         self.sender_id += 1
 
